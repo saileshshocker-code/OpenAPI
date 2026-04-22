@@ -1,0 +1,333 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "PII Detection API",
+    "description": "Azure Functions API for detecting personally identifiable information (PII) in plain text and in images (Azure Vision OCR). Image endpoints support optional Gaussian blur or pixelation redaction.\n\n**Routing:** This project uses an empty HTTP `routePrefix` in `host.json`, so paths are `/detect-text` and `/detect-image` (not `/api/...` unless you change host configuration).\n\n**Authentication:** Azure Functions `function` auth level â€” pass the function or host key as the `code` query parameter on every request.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://{functionAppName}.azurewebsites.net",
+      "variables": {
+        "functionAppName": {
+          "default": "your-function-app-name",
+          "description": "Your Azure Function App name"
+        }
+      }
+    }
+  ],
+  "tags": [
+    { "name": "Text", "description": "Scan raw text for PII patterns" },
+    { "name": "Image", "description": "OCR + PII detection and optional image redaction" }
+  ],
+  "security": [{ "functionKey": [] }],
+  "paths": {
+    "/detect-text": {
+      "post": {
+        "tags": ["Text"],
+        "summary": "Detect PII in text",
+        "operationId": "detectText",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TextDetectRequest" },
+              "examples": {
+                "basic": {
+                  "summary": "Default built-in detectors",
+                  "value": {
+                    "text": "Email: user@example.com"
+                  }
+                },
+                "subset": {
+                  "summary": "Selected built-in types",
+                  "value": {
+                    "text": "Call +1 555-123-4567 or email a@b.com",
+                    "pii_types": ["EMAIL", "PHONE"]
+                  }
+                },
+                "custom": {
+                  "summary": "Custom regex rule",
+                  "value": {
+                    "text": "Issued by Government of India",
+                    "custom_pii": [
+                      {
+                        "label": "Gov",
+                        "pattern": "\\bGovernment\\s+of\\s+India\\b"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "PII scan result with redacted text",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TextDetectResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (e.g. unknown pii_type, invalid regex)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "401": { "description": "Missing or invalid function key (`code`)" },
+          "403": { "description": "Forbidden" },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/detect-image": {
+      "post": {
+        "tags": ["Image"],
+        "summary": "Detect PII in image or return redacted PNG",
+        "description": "Send **multipart/form-data** with a required image `file`. Use `action=detect` for JSON matches, or `action=blur` for a PNG with blurred/pixelated regions. When `action` is omitted, defaults to `detect`.",
+        "operationId": "detectImage",
+        "parameters": [
+          {
+            "name": "echo_config",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" },
+            "description": "If `true`/`1`/`yes`, JSON response (detect only) includes `_request_config` with applied `pii_types` and `custom_pii_rules_loaded`."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Image file (JPEG, PNG, etc.). WebP may be converted server-side."
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": ["detect", "blur"],
+                    "default": "detect",
+                    "description": "`detect` â€” JSON body with matches. `blur` â€” binary PNG redacted image."
+                  },
+                  "pii_types": {
+                    "type": "string",
+                    "description": "Comma-separated built-in types (e.g. `EMAIL,PHONE`) **or** JSON array string (e.g. `[\"EMAIL\",\"PHONE\"]`)."
+                  },
+                  "custom_pii": {
+                    "type": "string",
+                    "description": "JSON string: array of `{ \"label\", \"pattern\" | \"regex\" }`, or a single object. Must be valid JSON; invalid JSON returns 400."
+                  },
+                  "style": {
+                    "type": "string",
+                    "enum": ["blur", "pixelate", "pixclate"],
+                    "description": "Redaction style when `action=blur`. `pixclate` is accepted as alias for `pixelate`. Default: `blur`."
+                  },
+                  "selected": {
+                    "type": "string",
+                    "description": "Comma-separated match **index** values from a prior detect result (e.g. `1,2,3`). Omit or empty to redact **all** detected regions when `action=blur`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`application/json` when `action=detect`; `image/png` when `action=blur`",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ImageDetectResponse" }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request (no file, invalid custom_pii JSON, invalid action/selected, image prep error, OCR config error)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "401": { "description": "Missing or invalid function key (`code`)" },
+          "403": { "description": "Forbidden" },
+          "500": {
+            "description": "Server error (e.g. Azure Vision failure)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "functionKey": {
+        "type": "apiKey",
+        "in": "query",
+        "name": "code",
+        "description": "Azure Functions function key or host (default) key from the Azure Portal."
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Error message"
+          }
+        },
+        "required": ["error"]
+      },
+      "CustomPiiRule": {
+        "type": "object",
+        "description": "Custom regex rule. Provide **pattern** or **regex** (not necessarily both).",
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Returned as `pii_type` for matches"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Regular expression (JSON-escaped backslashes, e.g. `\\\\b` for word boundary)"
+          },
+          "regex": {
+            "type": "string",
+            "description": "Alias for `pattern`"
+          }
+        },
+        "required": ["label"]
+      },
+      "TextDetectRequest": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to scan for PII"
+          },
+          "pii_types": {
+            "description": "Restrict to listed **built-in** types. Omit with no `custom_pii` to use all built-ins. With `custom_pii` only, omit to run custom rules only.",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              {
+                "type": "string",
+                "description": "Comma-separated type names"
+              }
+            ],
+            "nullable": true
+          },
+          "custom_pii": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CustomPiiRule" },
+            "nullable": true,
+            "description": "Additional rules merged per server logic (see product docs)"
+          }
+        }
+      },
+      "TextMatch": {
+        "type": "object",
+        "properties": {
+          "pii_type": { "type": "string" },
+          "value": { "type": "string" },
+          "start": { "type": "integer", "format": "int32" },
+          "end": { "type": "integer", "format": "int32" }
+        },
+        "required": ["pii_type", "value", "start", "end"]
+      },
+      "TextDetectResponse": {
+        "type": "object",
+        "properties": {
+          "original_text": { "type": "string" },
+          "redacted_text": {
+            "type": "string",
+            "description": "Input text with matches replaced by a fixed redaction token"
+          },
+          "matches": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TextMatch" }
+          }
+        },
+        "required": ["original_text", "redacted_text", "matches"]
+      },
+      "ImageMatch": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Use in `selected` when calling blur"
+          },
+          "pii_type": { "type": "string" },
+          "text": {
+            "type": "string",
+            "description": "OCR line text that matched"
+          },
+          "prob": {
+            "type": "number",
+            "format": "float",
+            "description": "Placeholder confidence (often 1.0)"
+          }
+        },
+        "required": ["index", "pii_type", "text", "prob"]
+      },
+      "RequestConfigEcho": {
+        "type": "object",
+        "description": "Present when `echo_config` query is enabled",
+        "properties": {
+          "pii_types": {
+            "type": "array",
+            "items": { "type": "string" },
+            "nullable": true
+          },
+          "custom_pii_rules_loaded": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "ImageDetectResponse": {
+        "type": "object",
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ImageMatch" }
+          },
+          "_request_config": {
+            "allOf": [{ "$ref": "#/components/schemas/RequestConfigEcho" }],
+            "nullable": true
+          }
+        },
+        "required": ["matches"]
+      }
+    }
+  }
+}
